@@ -1,17 +1,45 @@
 import os
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from dataclasses import dataclass
+
+from etl.utils.constants import (
+    AZURE_STORAGE_ACCOUNT,
+    AZURE_CONTAINER,
+    AZURE_PATH,
+    AZURE_SAS_TOKEN,
+    DEFAULT_AWS_REGION,
+    DEFAULT_S3_BUCKET_NAME,
+    DEFAULT_GLUE_JOB_NAME,
+    DEFAULT_GLUE_WORKER_TYPE,
+    DEFAULT_GLUE_NUM_WORKERS,
+    DEFAULT_GLUE_TIMEOUT_MINUTES,
+    DEFAULT_GLUE_MAX_RETRIES,
+    DEFAULT_GLUE_VERSION,
+    DEFAULT_ENVIRONMENT,
+    DEFAULT_NULL_THRESHOLD_PCT,
+    DEFAULT_DUPLICATE_THRESHOLD_PCT,
+    BRONZE_TABLE,
+    SILVER_TABLE,
+    GOLD_TABLE,
+    S3_BRONZE_PREFIX,
+    S3_SILVER_PREFIX,
+    S3_GOLD_PREFIX,
+    S3_SCRIPTS_PREFIX,
+    build_s3_path,
+    build_glue_default_arguments,
+    build_spark_iceberg_config,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class AzureConfig:
-    storage_account: str = "azureopendatastorage"
-    container: str = "nyctlc"
-    path: str = "yellow"
-    sas_token: str = "r"
+    storage_account: str = AZURE_STORAGE_ACCOUNT
+    container: str = AZURE_CONTAINER
+    path: str = AZURE_PATH
+    sas_token: str = AZURE_SAS_TOKEN
 
 
 @dataclass
@@ -21,101 +49,84 @@ class S3Config:
     silver_path: str
     gold_path: str
     scripts_path: str
-    
+
     @classmethod
     def from_bucket(cls, bucket_name: str):
         return cls(
             bucket_name=bucket_name,
-            bronze_path=f"s3://{bucket_name}/bronze",
-            silver_path=f"s3://{bucket_name}/silver",
-            gold_path=f"s3://{bucket_name}/gold",
-            scripts_path=f"s3://{bucket_name}/scripts"
+            bronze_path=build_s3_path(bucket_name, S3_BRONZE_PREFIX),
+            silver_path=build_s3_path(bucket_name, S3_SILVER_PREFIX),
+            gold_path=build_s3_path(bucket_name, S3_GOLD_PREFIX),
+            scripts_path=build_s3_path(bucket_name, S3_SCRIPTS_PREFIX),
         )
 
 
 @dataclass
 class GlueConfig:
-    job_name: str = "nyc-taxi-etl-job"
-    worker_type: str = "G.1X"
-    number_of_workers: int = 10
-    timeout_minutes: int = 2880
-    max_retries: int = 2
-    glue_version: str = "4.0"
+    job_name: str = DEFAULT_GLUE_JOB_NAME
+    worker_type: str = DEFAULT_GLUE_WORKER_TYPE
+    number_of_workers: int = DEFAULT_GLUE_NUM_WORKERS
+    timeout_minutes: int = DEFAULT_GLUE_TIMEOUT_MINUTES
+    max_retries: int = DEFAULT_GLUE_MAX_RETRIES
+    glue_version: str = DEFAULT_GLUE_VERSION
 
 
 @dataclass
 class TableConfig:
-    bronze_table: str = "bronze_nyc_taxi_trips"
-    silver_table: str = "silver_nyc_taxi_trips"
-    gold_table: str = "gold_monthly_metrics"
+    bronze_table: str = BRONZE_TABLE
+    silver_table: str = SILVER_TABLE
+    gold_table: str = GOLD_TABLE
 
 
 @dataclass
 class DataQualityConfig:
     enable_quality_checks: bool = True
-    null_threshold_percentage: float = 50.0
-    duplicate_threshold_percentage: float = 10.0
+    null_threshold_percentage: float = DEFAULT_NULL_THRESHOLD_PCT
+    duplicate_threshold_percentage: float = DEFAULT_DUPLICATE_THRESHOLD_PCT
     range_check_enabled: bool = True
     date_validation_enabled: bool = True
 
 
 class PipelineConfig:
-    
+
     def __init__(self):
         self.azure = AzureConfig()
         self.glue = GlueConfig()
         self.tables = TableConfig()
         self.quality = DataQualityConfig()
-        
+
         self.s3 = self._load_s3_config()
-        
+
         self.environment = self._get_environment()
         self.region = self._get_aws_region()
-        
-        logger.info(f"Pipeline configuration loaded for environment: {self.environment}")
-    
+
+        logger.info(
+            f"Pipeline configuration loaded for environment: {self.environment}"
+        )
+
     def _load_s3_config(self) -> S3Config:
-        bucket_name = os.environ.get('S3_BUCKET_NAME', 'nyc-taxi-data-pipeline')
+        bucket_name = os.environ.get('S3_BUCKET_NAME', DEFAULT_S3_BUCKET_NAME)
         return S3Config.from_bucket(bucket_name)
-    
+
     def _get_environment(self) -> str:
-        return os.environ.get('ENVIRONMENT', 'dev')
-    
+        return os.environ.get('ENVIRONMENT', DEFAULT_ENVIRONMENT)
+
     def _get_aws_region(self) -> str:
-        return os.environ.get('AWS_REGION', 'us-east-1')
-    
+        return os.environ.get('AWS_REGION', DEFAULT_AWS_REGION)
+
     def get_job_arguments(self) -> Dict[str, str]:
-        return {
-            "--job-language": "python",
-            "--job-bookmark-option": "job-bookmark-enable",
-            "--enable-continuous-cloudwatch-log": "true",
-            "--enable-metrics": "true",
-            "--additional-python-modules": "pyiceberg==0.5.0",
-            "--conf": "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
-            "--conf": f"spark.sql.catalog.glue_catalog=org.apache.iceberg.aws.glue.GlueCatalog",
-            "--conf": f"spark.sql.catalog.glue_catalog.warehouse={self.s3.bronze_path}",
-            "--conf": "spark.sql.catalog.glue_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog",
-            "--conf": "spark.sql.catalog.glue_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO",
-            "--conf": f"spark.sql.catalog.glue_catalog.s3.region={self.region}",
-            "--conf": f"spark.sql.catalog.glue_catalog.s3.endpoint=https://s3.{self.region}.amazonaws.com",
-            "--S3_BUCKET": self.s3.bucket_name
-        }
-    
+        return build_glue_default_arguments(self.s3.bucket_name, self.region)
+
     def get_spark_config(self) -> Dict[str, str]:
-        return {
-            "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
-            "spark.sql.catalog.glue_catalog": "org.apache.iceberg.aws.glue.GlueCatalog",
-            "spark.sql.catalog.glue_catalog.warehouse": self.s3.bronze_path,
-            "spark.sql.catalog.glue_catalog.catalog-impl": "org.apache.iceberg.aws.glue.GlueCatalog",
-            "spark.sql.catalog.glue_catalog.io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
-            f"spark.sql.catalog.glue_catalog.s3.region": self.region,
-            f"spark.sql.catalog.glue_catalog.s3.endpoint": f"https://s3.{self.region}.amazonaws.com",
+        config = build_spark_iceberg_config(self.s3.bucket_name, self.region)
+        config.update({
             "spark.sql.adaptive.enabled": "true",
             "spark.sql.adaptive.coalescePartitions.enabled": "true",
             "spark.sql.adaptive.skewJoin.enabled": "true",
-            "spark.sql.adaptive.localShuffleReader.enabled": "true"
-        }
-    
+            "spark.sql.adaptive.localShuffleReader.enabled": "true",
+        })
+        return config
+
     def get_data_quality_thresholds(self) -> Dict[str, float]:
         return {
             "null_threshold": self.quality.null_threshold_percentage,
@@ -128,7 +139,7 @@ class PipelineConfig:
             "max_passenger_count": 10,
             "max_trip_duration_hours": 24
         }
-    
+
     def get_table_schemas(self) -> Dict[str, Dict[str, str]]:
         return {
             "bronze": {
@@ -183,34 +194,44 @@ class PipelineConfig:
                 "processing_timestamp": "timestamp"
             }
         }
-    
+
     def validate_configuration(self) -> bool:
         try:
             required_vars = ['AWS_REGION']
-            missing_vars = [var for var in required_vars if not os.environ.get(var)]
-            
+            missing_vars = [
+                var for var in required_vars if not os.environ.get(var)
+            ]
+
             if missing_vars:
-                logger.warning(f"Missing environment variables: {missing_vars}")
-            
+                logger.warning(
+                    f"Missing environment variables: {missing_vars}"
+                )
+
             if not self.s3.bucket_name or len(self.s3.bucket_name) < 3:
                 logger.error("Invalid S3 bucket name")
                 return False
-            
-            if self.glue.number_of_workers < 1 or self.glue.number_of_workers > 100:
+
+            if (
+                self.glue.number_of_workers < 1
+                or self.glue.number_of_workers > 100
+            ):
                 logger.error("Invalid number of workers")
                 return False
-            
-            if self.glue.timeout_minutes < 1 or self.glue.timeout_minutes > 2880:
+
+            if (
+                self.glue.timeout_minutes < 1
+                or self.glue.timeout_minutes > 2880
+            ):
                 logger.error("Invalid timeout value")
                 return False
-            
+
             logger.info("Configuration validation passed")
             return True
-            
+
         except Exception as e:
             logger.error(f"Configuration validation failed: {str(e)}")
             return False
-    
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "environment": self.environment,
@@ -242,8 +263,8 @@ class PipelineConfig:
 
 def load_config() -> PipelineConfig:
     config = PipelineConfig()
-    
+
     if not config.validate_configuration():
         raise ValueError("Invalid pipeline configuration")
-    
-    return config 
+
+    return config
